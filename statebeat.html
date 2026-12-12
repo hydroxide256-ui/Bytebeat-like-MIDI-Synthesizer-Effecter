@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StateBeat</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#272c38;--fg:#e6e8ee;--mut:#8b93a7;--acc:#5eead4;--warn:#fbbf24;--err:#f87171;--ok:#86efac}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 system-ui,"Hiragino Sans","Noto Sans JP",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;padding:14px 18px;border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0;letter-spacing:.02em}
+h1 small{color:var(--mut);font-weight:400;font-size:12px;margin-left:8px}
+main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr);gap:14px;padding:14px 18px}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.panel h2{font-size:13px;margin:0 0 8px;color:var(--acc);letter-spacing:.04em}
+aside{display:flex;flex-direction:column;gap:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:8px}
+.row:last-child{margin-bottom:0}
+label{display:inline-flex;gap:6px;align-items:center;color:var(--fg)}
+button,select{background:#222735;color:var(--fg);border:1px solid #333b4d;border-radius:6px;padding:5px 10px;font:inherit;cursor:pointer}
+button:hover,select:hover{border-color:#4b566e}
+button.primary{background:var(--acc);color:#06201c;border-color:var(--acc);font-weight:600}
+button.primary.running{background:#f87171;border-color:#f87171;color:#2a0505}
+input[type=range]{accent-color:var(--acc);vertical-align:middle}
+textarea{width:100%;height:340px;resize:vertical;background:#0b0d12;color:#d7e3ff;border:1px solid var(--line);border-radius:8px;padding:10px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;tab-size:2;white-space:pre;overflow:auto}
+textarea:focus{outline:1px solid var(--acc)}
+.status{margin-top:8px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;color:var(--mut);min-height:1.5em;word-break:break-all}
+.status.ok{color:var(--ok)}.status.err{color:var(--err)}
+.meter{width:140px;height:10px;background:#0b0d12;border:1px solid var(--line);border-radius:5px;overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:var(--acc);transition:width .06s}
+.lamp{font-size:11px;padding:1px 6px;border-radius:4px;border:1px solid var(--line);color:var(--mut)}
+.lamp.on{background:var(--err);border-color:var(--err);color:#2a0505}
+.mut{color:var(--mut);font-size:12px}
+.info{font:12px/1.6 ui-monospace,Menlo,Consolas,monospace;color:var(--mut)}
+details{margin-top:10px}summary{cursor:pointer;color:var(--acc)}
+table{border-collapse:collapse;width:100%;font-size:12px;margin:8px 0}
+td,th{border-top:1px solid var(--line);padding:3px 6px;text-align:left;vertical-align:top}
+code{font:12px ui-monospace,Menlo,Consolas,monospace;color:#c4d4ff}
+.kbwrap{overflow-x:auto;padding-bottom:6px}
+#kb{position:relative;height:150px;user-select:none;-webkit-user-select:none;touch-action:none}
+.key{position:absolute;top:0;cursor:pointer;border-radius:0 0 5px 5px}
+.key.w{width:38px;height:150px;background:#e8eaf0;border:1px solid #888;color:#667;font-size:10px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px}
+.key.b{width:24px;height:92px;background:#15171d;border:1px solid #000;z-index:2}
+.key.w.down{background:var(--acc)}.key.b.down{background:#14b8a6}
+</style>
+</head>
+<body>
+<header>
+  <h1>StateBeat<small>stateful bytebeat × MIDI × mic</small></h1>
+  <div class="row" style="margin:0">
+    <button id="btnAudio" class="primary">▶ オーディオ開始</button>
+    <div class="meter"><i id="meterBar"></i></div><span id="clip" class="lamp">CLIP</span>
+    <label>音量 <input type="range" id="vol" min="0" max="1" step="0.01" value="0.5"></label>
+  </div>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>コード（毎サンプル実行 / 出力は -1〜1 にクリップ）</h2>
+    <div class="row">
+      <select id="preset"><option value="">プリセット…</option></select>
+      <button id="btnApply">適用 (Ctrl+Enter)</button>
+      <button id="btnReset">状態リセット</button>
+      <label><input type="checkbox" id="auto" checked>入力で自動適用</label>
+      <label><input type="checkbox" id="keep" checked>適用時に状態を引き継ぐ</label>
+    </div>
+    <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    <div id="status" class="status">オーディオ停止中（開始するとコードが適用されます）</div>
+    <details>
+      <summary>リファレンス</summary>
+      <p class="mut">書き方は2通り：<b>式1つ</b>（カンマで連結可。bytebeat風）、または<b>複数の文</b>＋<code>return</code>（return を書かなければ変数 <code>out</code> の値が出力）。
+      宣言していない識別子は自動で<b>状態変数</b>になり、0で初期化されて毎サンプル値が保持されます。配列やバッファは <code>buf = buf || new Float32Array(48000)</code> のように作れます。</p>
+      <table>
+        <tr><th>名前</th><th>内容</th></tr>
+        <tr><td><code>t</code></td><td>サンプルカウンタ（整数、毎サンプル+1）</td></tr>
+        <tr><td><code>time</code> / <code>sr</code></td><td>経過秒 / サンプルレート</td></tr>
+        <tr><td><code>mic</code></td><td>マイク入力（-1〜1、マイクがオフなら 0）</td></tr>
+        <tr><td><code>key[n]</code></td><td>ノートnの押鍵ベロシティ（0〜1、離していれば 0）。n は 0〜127</td></tr>
+        <tr><td><code>held</code> / <code>notes[i]</code></td><td>押している鍵の数 / 押した順のノート番号（i &lt; held）</td></tr>
+        <tr><td><code>last</code> / <code>lastVel</code></td><td>最後に押したノート番号 / そのベロシティ（初期値 60 / 0）</td></tr>
+        <tr><td><code>noteOn</code> / <code>noteOnVel</code></td><td>ノートオンのイベント：そのサンプルだけノート番号とベロシティ、無ければ -1 / 0</td></tr>
+        <tr><td><code>noteOff</code></td><td>ノートオフのイベント：そのサンプルだけノート番号、無ければ -1</td></tr>
+        <tr><td><code>bend</code> / <code>cc[n]</code></td><td>ピッチベンド（-1〜1）/ コントロールチェンジ（0〜1）</td></tr>
+        <tr><td>関数・定数</td><td><code>sin cos tan tanh abs floor ceil round sqrt pow exp log min max sign hypot atan2 PI TAU</code>、
+          <code>fract(x) clamp(x,a,b) mix(a,b,x) hz(note) noise()</code></td></tr>
+      </table>
+      <p class="mut">同時に複数のノートイベントが来た場合は1サンプルにつき1イベントずつ処理されます。<code>out</code> は予約済みの状態変数です。</p>
+    </details>
+  </section>
+
+  <aside>
+    <section class="panel">
+      <h2>レイテンシ</h2>
+      <div class="row">
+        <label>目標遅延
+          <select id="latency">
+            <option value="interactive">interactive（最小・既定）</option>
+            <option value="0.005">5 ms</option>
+            <option value="0.01">10 ms</option>
+            <option value="0.02">20 ms</option>
+            <option value="0.05">50 ms</option>
+            <option value="0.1">100 ms</option>
+            <option value="playback">playback（大きめ・省電力）</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label>サンプルレート
+          <select id="sr">
+            <option value="0">デバイス既定</option>
+            <option value="48000">48000 Hz</option>
+            <option value="44100">44100 Hz</option>
+            <option value="32000">32000 Hz</option>
+            <option value="22050">22050 Hz</option>
+            <option value="16000">16000 Hz</option>
+          </select>
+        </label>
+      </div>
+      <div class="info" id="latInfo">停止中</div>
+      <p class="mut" style="margin:6px 0 0">小さいほど遅延は減りますが、処理が重いと音切れします。変更するとオーディオを再起動します（状態は初期化）。サンプルレートを下げると負荷も減ります。</p>
+    </section>
+
+    <section class="panel">
+      <h2>MIDI</h2>
+      <div class="row">
+        <button id="btnMidi">MIDI接続</button>
+        <label>ch <select id="midiCh"><option value="all">Omni</option></select></label>
+        <button id="btnPanic">全ノートオフ</button>
+      </div>
+      <div class="info" id="midiStatus">未接続（Chrome / Edge 推奨）</div>
+      <div class="info">押鍵: <span id="heldList">—</span></div>
+      <div class="info">最後: <span id="lastEvt">—</span></div>
+    </section>
+
+    <section class="panel">
+      <h2>マイク入力</h2>
+      <div class="row">
+        <label><input type="checkbox" id="micOn">マイクを有効化</label>
+        <label>ゲイン <input type="range" id="micGain" min="0" max="4" step="0.05" value="1" style="width:110px"></label>
+      </div>
+      <div class="row">
+        <select id="micDev" style="max-width:100%"><option value="">既定の入力</option></select>
+      </div>
+      <div class="info" id="micStatus">オフ（<code>mic</code> は常に 0・ストリーム停止で負荷なし）</div>
+      <p class="mut" style="margin:6px 0 0">エコーキャンセル等は無効化して生の信号を取り込みます。スピーカー出力だとハウリングするのでヘッドホン推奨。</p>
+    </section>
+  </aside>
+</main>
+
+<section class="panel" style="margin:0 18px 18px">
+  <h2>キーボード（クリック / PCキー：A W S E D F T G Y H U J K O L P ; ・Z/X でオクターブ）</h2>
+  <div class="kbwrap"><div id="kb"></div></div>
+  <div class="mut">PCキーのオクターブ: <span id="octLabel">4</span></div>
+</section>
+
+<script id="worklet" type="text/js-worklet">
+const MATHK=['sin','cos','tan','asin','acos','atan','atan2','sinh','cosh','tanh','abs','floor','ceil','round','trunc','sqrt','cbrt','pow','exp','log','log2','log10','min','max','sign','random','hypot','PI'];
+const EXTRA=['TAU','fract','clamp','mix','hz','noise'];
+const M={};
+for(const k of MATHK) M[k]=Math[k];
+M.TAU=Math.PI*2;
+M.fract=x=>x-Math.floor(x);
+M.clamp=(x,a,b)=>x<a?a:x>b?b:x;
+M.mix=(a,b,x)=>a+(b-a)*x;
+M.hz=n=>440*Math.pow(2,(n-69)/12);
+M.noise=()=>Math.random()*2-1;
+const HELPERS=MATHK.concat(EXTRA);
+const SCALARS=['t','time','mic','noteOn','noteOnVel','noteOff','held','last','lastVel','bend'];
+const OTHERS=['sr','key','notes','cc'];
+const KNOWN=new Set(HELPERS.concat(SCALARS,OTHERS));
+const RESERVED=new Set(('break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof let new return super switch this throw try typeof var void while with yield await static enum null true false undefined NaN Infinity arguments eval implements interface package private protected public '+
+ 'Math Number Array Float32Array Float64Array Int32Array Uint8Array Uint32Array Int16Array Object JSON isNaN isFinite parseInt parseFloat String Boolean BigInt Symbol Map Set console').split(' '));
+
+function scan(code){
+  const s=code.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm,' ')
+              .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g,'""');
+  const names=['out'],seen=new Set(names);
+  const re=/(^|[^.\w$])([A-Za-z_$][\w$]*)/g;
+  let m;
+  while((m=re.exec(s))){
+    const n=m[2];
+    if(seen.has(n)||KNOWN.has(n)||RESERVED.has(n)) continue;
+    seen.add(n);names.push(n);
+  }
+  return names;
+}
+
+function build(names,inner){
+  const decl=names.map(n=>n+'=0').join(',');
+  const src='"use strict";'+
+    'let {'+HELPERS.join(',')+'}=$M;'+
+    'let {sr,key,notes,cc}=$E;'+
+    'let '+decl+';'+
+    'const $run=function(t,time,mic,noteOn,noteOnVel,noteOff,held,last,lastVel,bend){'+inner+'\n};'+
+    'const $get=()=>({'+names.map(n=>n+':'+n).join(',')+'});'+
+    'const $set=$o=>{'+names.map(n=>'if("'+n+'" in $o)'+n+'=$o.'+n+';').join('')+'};'+
+    'return {run:$run,get:$get,set:$set};';
+  return new Function('$M','$E',src);
+}
+
+class StateBeat extends AudioWorkletProcessor{
+  constructor(){
+    super();
+    this.t=0;this.api=null;this.run=null;
+    this.q=[];this.qh=0;
+    this.key=new Float32Array(128);
+    this.notes=new Float32Array(128);
+    this.cc=new Float32Array(128);
+    this.held=0;this.last=60;this.lastVel=0;this.bend=0;
+    this.vol=0.5;this.mic=false;this.micGain=1;
+    this.pk=0;this.clip=0;this.cnt=0;
+    this.port.onmessage=e=>this.onMsg(e.data);
+  }
+  onMsg(m){
+    switch(m.type){
+      case 'code': this.compile(m.code,m.keep,m.resetT);break;
+      case 'vol': this.vol=m.v;break;
+      case 'mic': if('on' in m)this.mic=m.on; if('gain' in m)this.micGain=m.gain;break;
+      default: this.q.push(m);
+    }
+  }
+  compile(code,keep,resetT){
+    const names=scan(code);
+    const body=code.trim().replace(/[;\s]+$/,'');
+    const E={sr:sampleRate,key:this.key,notes:this.notes,cc:this.cc};
+    let fac=null,err=null;
+    if(body===''){ fac=build(names,'return 0;'); }
+    else{
+      try{ fac=build(names,'return ('+body+'\n);'); }
+      catch(e1){
+        try{ fac=build(names,code+'\n;return out;'); }
+        catch(e2){ err=e2; }
+      }
+    }
+    if(err){ this.port.postMessage({type:'compiled',ok:false,message:String(err.message||err)}); return; }
+    let api;
+    try{ api=fac(M,E); }
+    catch(e){ this.port.postMessage({type:'compiled',ok:false,message:String(e.message||e)}); return; }
+    if(keep&&this.api){ try{ api.set(this.api.get()); }catch(e){} }
+    this.api=api;this.run=api.run;
+    if(resetT)this.t=0;
+    this.port.postMessage({type:'compiled',ok:true,vars:names});
+  }
+  removeNote(n){
+    const a=this.notes;let i=0;
+    for(;i<this.held;i++) if(a[i]===n)break;
+    if(i>=this.held)return;
+    for(;i<this.held-1;i++) a[i]=a[i+1];
+    this.held--;
+  }
+  process(inputs,outputs){
+    const o=outputs[0],L=o[0],R=o[1];
+    const run=this.run;
+    if(!run)return true;
+    const inp=inputs[0]&&inputs[0][0];
+    const useMic=this.mic&&inp;
+    const gain=this.micGain,vol=this.vol,sr=sampleRate;
+    const N=L.length,key=this.key,q=this.q;
+    let t=this.t,pk=this.pk,clip=this.clip;
+    try{
+      for(let i=0;i<N;i++){
+        let nOn=-1,nOnV=0,nOff=-1;
+        while(this.qh<q.length){
+          const e=q[this.qh++];
+          const ty=e.type;
+          if(ty==='cc'){this.cc[e.n]=e.v;}
+          else if(ty==='bend'){this.bend=e.v;}
+          else if(ty==='panic'){key.fill(0);this.held=0;}
+          else if(ty==='on'){
+            if(key[e.n]>0)this.removeNote(e.n);
+            key[e.n]=e.v;this.notes[this.held++]=e.n;
+            this.last=e.n;this.lastVel=e.v;
+            nOn=e.n;nOnV=e.v;break;
+          }else if(ty==='off'){
+            if(key[e.n]>0){key[e.n]=0;this.removeNote(e.n);}
+            nOff=e.n;break;
+          }
+        }
+        if(this.qh>=q.length&&q.length){q.length=0;this.qh=0;}
+        const mic=useMic?inp[i]*gain:0;
+        let y=+run(t,t/sr,mic,nOn,nOnV,nOff,this.held,this.last,this.lastVel,this.bend);
+        t++;
+        if(y!==y)y=0;
+        const a=y<0?-y:y;
+        if(a>pk)pk=a;
+        if(y>1){y=1;clip=1;}else if(y<-1){y=-1;clip=1;}
+        y*=vol;
+        L[i]=y;if(R)R[i]=y;
+      }
+    }catch(e){
+      this.run=null;
+      this.port.postMessage({type:'error',message:String(e&&e.message||e)});
+    }
+    this.t=t;
+    this.cnt+=N;
+    if(this.cnt>=2048){
+      this.port.postMessage({type:'meter',peak:pk>1?1:pk,clip:clip});
+      this.cnt=0;pk=0;clip=0;
+    }
+    this.pk=pk;this.clip=clip;
+    return true;
+  }
+}
+registerProcessor('state-beat',StateBeat);
+</script>
+
+<script>
+const $=id=>document.getElementById(id);
+const store={
+  get(k,d){try{const v=localStorage.getItem('statebeat.'+k);return v===null?d:JSON.parse(v)}catch(e){return d}},
+  set(k,v){try{localStorage.setItem('statebeat.'+k,JSON.stringify(v))}catch(e){}}
+};
+
+/* ---------- プリセット ---------- */
+const PRESETS={
+'ポリシンセ（ノコギリ＋エンベロープ）':`// ポリシンセ: 押している鍵ごとに位相とエンベロープを持つ
+// 宣言していない変数(ph, env, out…)は自動で状態変数(初期値0)になる
+ph = ph || new Float32Array(128);
+env = env || new Float32Array(128);
+let s = 0;
+for (let n = 0; n < 128; n++) {
+  const g = key[n];
+  env[n] += (g - env[n]) * (g > 0 ? 0.002 : 0.0004);
+  if (env[n] < 0.0001) continue;
+  ph[n] += hz(n + bend * 2) / sr;
+  ph[n] -= floor(ph[n]);
+  s += (ph[n] * 2 - 1) * env[n] * 0.2;
+}
+return tanh(s);`,
+'モノシンセ（グライド＋ローパス）':`// モノシンセ: 最後に押した鍵(last)へグライド。モジュレーションホイール(CC1)でフィルタが開く
+f += (hz(last) * (1 + bend * 0.12) - f) * 0.003;
+ph += f / sr; ph -= floor(ph);
+env += ((held > 0 ? lastVel : 0) - env) * (held > 0 ? 0.003 : 0.0006);
+const cut = 0.02 + 0.3 * cc[1] + 0.3 * env;
+lp += ((ph * 2 - 1) - lp) * cut;
+return lp * env * 0.7;`,
+'ノートオンイベントでキック':`// ノートオンの"イベント"(noteOn >= 0 になる1サンプル)で音をトリガ
+if (noteOn >= 0) { e = noteOnVel; f = 160; ph = 0; }
+f += (45 - f) * 0.0008;
+e *= 0.99992;
+ph += f / sr; ph -= floor(ph);
+return sin(TAU * ph) * e;`,
+'マイク × ノコギリ（リングモジュレーション）':`// マイク入力 × 押している鍵の音程のノコギリ波
+// ※ スピーカーだとハウリングします。ヘッドホン推奨
+ph += hz(last) / sr; ph -= floor(ph);
+return mic * (ph * 2 - 1) * (held > 0 ? 1 : 0);`,
+'マイク → フィードバックディレイ':`// マイクに約0.3秒のフィードバックディレイ（リングバッファは状態変数に保持）
+buf = buf || new Float32Array(sr | 0);
+const L = buf.length, d = (0.3 * sr) | 0;
+w = (w + 1) % L;
+const x = buf[(w + L - d) % L];
+buf[w] = clamp(mic + x * 0.55, -1, 1);
+return mic * 0.6 + x * 0.6;`,
+'古典バイトビート風（式1つ）':`// 式1つの書き方: カンマで文を連結し、最後の式の値が出力(-1〜1)
+tt = t * 8000 / sr | 0,
+((tt * (tt >> 5 | tt >> 8)) & 255) / 127.5 - 1`
+};
+const presetKeys=Object.keys(PRESETS);
+for(const k of presetKeys){const o=document.createElement('option');o.value=k;o.textContent=k;$('preset').appendChild(o)}
+
+/* ---------- 状態 ---------- */
+let ctx=null,node=null,workletURL=null,micStream=null,micSrc=null,midi=null,clipT=0,infoT=0;
+const heldVel=new Map();
+let chain=Promise.resolve();
+const enqueue=fn=>{chain=chain.then(fn).catch(e=>console.error(e));return chain};
+const post=m=>{if(node)node.port.postMessage(m)};
+const NN=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const noteName=n=>NN[n%12]+(Math.floor(n/12)-1);
+function setStatus(txt,cls){const s=$('status');s.textContent=txt;s.className='status'+(cls?' '+cls:'')}
+
+/* ---------- 設定の復元 ---------- */
+$('code').value=store.get('code',PRESETS[presetKeys[0]]);
+$('latency').value=store.get('latency','interactive');
+$('sr').value=store.get('sr','0');
+$('vol').value=store.get('vol',0.5);
+$('micGain').value=store.get('micGain',1);
+$('auto').checked=store.get('auto',true);
+$('keep').checked=store.get('keep',true);
+for(let i=0;i<16;i++){const o=document.createElement('option');o.value=i;o.textContent=i+1;$('midiCh').appendChild(o)}
+$('midiCh').value=store.get('midiCh','all');
+
+/* ---------- オーディオ ---------- */
+async function startAudio(){
+  if(ctx)return;
+  const raw=$('latency').value;
+  const opts={latencyHint:isNaN(parseFloat(raw))?raw:parseFloat(raw)};
+  const sr=+$('sr').value;if(sr)opts.sampleRate=sr;
+  try{ctx=new AudioContext(opts)}catch(e){ctx=null;setStatus('AudioContext を作成できません: '+e.message,'err');return}
+  try{
+    if(!workletURL)workletURL=URL.createObjectURL(new Blob([$('worklet').textContent],{type:'text/javascript'}));
+    await ctx.audioWorklet.addModule(workletURL);
+  }catch(e){try{ctx.close()}catch(_){}ctx=null;setStatus('AudioWorklet の読み込みに失敗: '+e.message,'err');return}
+  node=new AudioWorkletNode(ctx,'state-beat',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2],channelCount:1,channelCountMode:'explicit'});
+  node.port.onmessage=onWorkletMsg;
+  node.connect(ctx.destination);
+  post({type:'vol',v:+$('vol').value});
+  post({type:'mic',on:false,gain:+$('micGain').value});
+  post({type:'code',code:$('code').value,keep:false,resetT:true});
+  for(const [n,v] of heldVel)post({type:'on',n,v});
+  if(ctx.state!=='running')await ctx.resume();
+  $('btnAudio').textContent='■ 停止';$('btnAudio').classList.add('running');
+  updateInfo();clearInterval(infoT);infoT=setInterval(updateInfo,1000);
+  if($('micOn').checked)await startMicStream();
+  if(!midi)initMIDI();
+}
+async function stopAudio(){
+  stopMicStream();
+  clearInterval(infoT);
+  if(node){try{node.disconnect()}catch(e){}node.port.onmessage=null;node=null}
+  if(ctx){try{await ctx.close()}catch(e){}ctx=null}
+  $('btnAudio').textContent='▶ オーディオ開始';$('btnAudio').classList.remove('running');
+  $('meterBar').style.width='0';updateInfo();
+  setStatus('オーディオ停止中（開始するとコードが適用されます）');
+}
+async function restartAudio(){if(!ctx)return;await stopAudio();await startAudio()}
+function updateInfo(){
+  const el=$('latInfo');
+  if(!ctx){el.textContent='停止中';return}
+  const b=(ctx.baseLatency*1000).toFixed(1);
+  const o=ctx.outputLatency?(ctx.outputLatency*1000).toFixed(1)+' ms':'n/a';
+  el.textContent=`sampleRate ${ctx.sampleRate} Hz\nbase ${b} ms / output ${o}\nブロック ${(128/ctx.sampleRate*1000).toFixed(2)} ms（MIDI→音の最小単位）`;
+  el.style.whiteSpace='pre-line';
+}
+function onWorkletMsg(e){
+  const m=e.data;
+  if(m.type==='meter'){
+    $('meterBar').style.width=Math.min(100,m.peak*100)+'%';
+    if(m.clip){$('clip').classList.add('on');clearTimeout(clipT);clipT=setTimeout(()=>$('clip').classList.remove('on'),600)}
+  }else if(m.type==='compiled'){
+    if(m.ok)setStatus('✓ 適用しました　状態変数: '+m.vars.join(', '),'ok');
+    else setStatus('✗ '+m.message+'（直前の正常なコードで再生を継続）','err');
+  }else if(m.type==='error'){
+    setStatus('✗ 実行時エラー: '+m.message+'　— コードを直して適用すると再開します','err');
+  }
+}
+$('btnAudio').onclick=()=>enqueue(()=>ctx?stopAudio():startAudio());
+$('vol').oninput=()=>{store.set('vol',+$('vol').value);post({type:'vol',v:+$('vol').value})};
+$('latency').onchange=()=>{store.set('latency',$('latency').value);enqueue(restartAudio)};
+$('sr').onchange=()=>{store.set('sr',$('sr').value);enqueue(restartAudio)};
+
+/* ---------- コード適用 ---------- */
+let applyTimer=0;
+function applyCode(reset){
+  if(!node){setStatus('オーディオ停止中（開始するとコードが適用されます）');return}
+  post({type:'code',code:$('code').value,keep:reset?false:$('keep').checked,resetT:!!reset});
+}
+const ed=$('code');
+ed.addEventListener('input',()=>{
+  store.set('code',ed.value);
+  if($('auto').checked){clearTimeout(applyTimer);applyTimer=setTimeout(()=>applyCode(false),400)}
+});
+ed.addEventListener('keydown',e=>{
+  if(e.key==='Tab'){e.preventDefault();ed.setRangeText('  ',ed.selectionStart,ed.selectionEnd,'end');ed.dispatchEvent(new Event('input'))}
+  else if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();applyCode(false)}
+});
+$('btnApply').onclick=()=>applyCode(false);
+$('btnReset').onclick=()=>applyCode(true);
+$('auto').onchange=()=>store.set('auto',$('auto').checked);
+$('keep').onchange=()=>store.set('keep',$('keep').checked);
+$('preset').onchange=()=>{
+  const k=$('preset').value;if(!k)return;
+  ed.value=PRESETS[k];store.set('code',ed.value);$('preset').value='';
+  applyCode(true);
+};
+
+/* ---------- ノート入力（MIDI / 画面 / PCキー 共通） ---------- */
+function noteOn(n,v,src){
+  v=Math.min(1,Math.max(1/127,v));
+  heldVel.set(n,v);post({type:'on',n,v});refreshHeld();
+  $('lastEvt').textContent=`${src} Note On ${noteName(n)} (${n}) vel ${Math.round(v*127)}`;
+}
+function noteOff(n,src){
+  if(!heldVel.has(n))return;
+  heldVel.delete(n);post({type:'off',n});refreshHeld();
+  $('lastEvt').textContent=`${src||''} Note Off ${noteName(n)} (${n})`;
+}
+function panic(){heldVel.clear();post({type:'panic'});refreshHeld()}
+$('btnPanic').onclick=panic;
+function refreshHeld(){
+  for(const [n,el] of keyEls)el.classList.toggle('down',heldVel.has(n));
+  const a=[...heldVel.keys()].map(noteName);
+  $('heldList').textContent=a.length?a.join(' '):'—';
+}
+
+/* ---------- 画面キーボード ---------- */
+const LO=48,HI=84,WW=38,BW=24;
+const keyEls=new Map();
+{
+  const kb=$('kb');let wi=0;
+  for(let n=LO;n<=HI;n++){
+    const black=[1,3,6,8,10].includes(n%12);
+    const el=document.createElement('div');
+    el.className='key '+(black?'b':'w');
+    if(black)el.style.left=(wi*WW-BW/2)+'px';
+    else{el.style.left=(wi*WW)+'px';wi++;if(n%12===0)el.textContent=noteName(n)}
+    el.addEventListener('pointerdown',ev=>{
+      ev.preventDefault();el.setPointerCapture(ev.pointerId);
+      const r=el.getBoundingClientRect();
+      noteOn(n,0.15+0.9*(ev.clientY-r.top)/r.height,'画面');
+    });
+    const up=()=>noteOff(n,'画面');
+    el.addEventListener('pointerup',up);el.addEventListener('pointercancel',up);
+    kb.appendChild(el);keyEls.set(n,el);
+  }
+  kb.style.width=(wi*WW)+'px';
+}
+
+/* ---------- PCキーボード ---------- */
+const KMAP={KeyA:0,KeyW:1,KeyS:2,KeyE:3,KeyD:4,KeyF:5,KeyT:6,KeyG:7,KeyY:8,KeyH:9,KeyU:10,KeyJ:11,KeyK:12,KeyO:13,KeyL:14,KeyP:15,Semicolon:16};
+let oct=4;const pcDown=new Map();
+function typing(e){
+  const t=e.target;
+  return t.tagName==='TEXTAREA'||t.tagName==='SELECT'||(t.tagName==='INPUT'&&!['checkbox','range','button'].includes(t.type));
+}
+addEventListener('keydown',e=>{
+  if(typing(e)||e.ctrlKey||e.metaKey||e.altKey||e.repeat)return;
+  if(e.code==='KeyZ'){oct=Math.max(0,oct-1);$('octLabel').textContent=oct;return}
+  if(e.code==='KeyX'){oct=Math.min(8,oct+1);$('octLabel').textContent=oct;return}
+  if(e.code in KMAP&&!pcDown.has(e.code)){
+    const n=12*(oct+1)+KMAP[e.code];
+    if(n>127)return;
+    pcDown.set(e.code,n);noteOn(n,0.8,'PCキー');
+  }
+});
+addEventListener('keyup',e=>{
+  if(pcDown.has(e.code)){noteOff(pcDown.get(e.code),'PCキー');pcDown.delete(e.code)}
+});
+
+/* ---------- MIDI ---------- */
+async function initMIDI(){
+  if(!navigator.requestMIDIAccess){$('midiStatus').textContent='このブラウザは Web MIDI 非対応です（Chrome / Edge 推奨）';return}
+  try{midi=await navigator.requestMIDIAccess()}
+  catch(e){midi=null;$('midiStatus').textContent='MIDIが許可されていません: '+e.message;return}
+  midi.onstatechange=bindMIDI;bindMIDI();
+}
+function bindMIDI(){
+  const names=[];
+  for(const inp of midi.inputs.values()){inp.onmidimessage=onMIDI;names.push(inp.name)}
+  $('midiStatus').textContent=names.length?'接続中: '+names.join(' / '):'MIDI入力デバイスが見つかりません';
+}
+function onMIDI(e){
+  const [st,d1,d2]=e.data;
+  if(st>=0xF0)return;
+  const f=$('midiCh').value;
+  if(f!=='all'&&(st&0x0F)!==+f)return;
+  const cmd=st&0xF0;
+  if(cmd===0x90&&d2>0)noteOn(d1,d2/127,'MIDI');
+  else if(cmd===0x80||(cmd===0x90&&d2===0))noteOff(d1,'MIDI');
+  else if(cmd===0xB0){
+    if(d1===123)panic();else post({type:'cc',n:d1,v:d2/127});
+  }else if(cmd===0xE0)post({type:'bend',v:(((d2<<7)|d1)-8192)/8192});
+}
+$('btnMidi').onclick=initMIDI;
+$('midiCh').onchange=()=>store.set('midiCh',$('midiCh').value);
+
+/* ---------- マイク ---------- */
+async function startMicStream(){
+  stopMicStream();
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    $('micStatus').textContent='このブラウザはマイク入力に非対応です';$('micOn').checked=false;return;
+  }
+  const audio={echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1,latency:0};
+  const dev=$('micDev').value;if(dev)audio.deviceId={exact:dev};
+  try{micStream=await navigator.mediaDevices.getUserMedia({audio})}
+  catch(e){$('micStatus').textContent='マイクを取得できません: '+e.message;$('micOn').checked=false;return}
+  if(!ctx||!node){micStream.getTracks().forEach(t=>t.stop());micStream=null;return}
+  micSrc=ctx.createMediaStreamSource(micStream);
+  micSrc.connect(node);
+  post({type:'mic',on:true,gain:+$('micGain').value});
+  $('micStatus').textContent='オン: '+(micStream.getAudioTracks()[0]?.label||'マイク');
+  refreshMicDevices();
+}
+function stopMicStream(){
+  if(micSrc){try{micSrc.disconnect()}catch(e){}micSrc=null}
+  if(micStream){micStream.getTracks().forEach(t=>t.stop());micStream=null}
+  post({type:'mic',on:false});
+  $('micStatus').textContent='オフ（mic は常に 0・ストリーム停止で負荷なし）';
+}
+async function refreshMicDevices(){
+  try{
+    const cur=$('micDev').value;
+    const list=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
+    const sel=$('micDev');sel.innerHTML='<option value="">既定の入力</option>';
+    for(const d of list){const o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||'入力 '+(sel.length);sel.appendChild(o)}
+    sel.value=cur;
+  }catch(e){}
+}
+$('micOn').onchange=()=>enqueue(async()=>{
+  if($('micOn').checked){if(!ctx)await startAudio();else await startMicStream()}
+  else stopMicStream();
+});
+$('micDev').onchange=()=>enqueue(async()=>{if($('micOn').checked&&ctx)await startMicStream()});
+$('micGain').oninput=()=>{store.set('micGain',+$('micGain').value);post({type:'mic',gain:+$('micGain').value})};
+</script>
+</body>
+</html>
