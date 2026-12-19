@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SF2 純正律 MIDI プレイヤー</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 600px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      background: #1a1b26;
+      color: #c0caf5;
+    }
+    h1 { font-size: 1.4rem; color: #7aa2f7; }
+    .card {
+      background: #24283b;
+      padding: 1.2rem;
+      border-radius: 8px;
+      margin-bottom: 1rem;
+    }
+    label { display: block; margin-bottom: 0.4rem; font-weight: bold; font-size: 0.9rem; }
+    input[type="file"], select {
+      width: 100%;
+      padding: 0.5rem;
+      margin-bottom: 1rem;
+      background: #1a1b26;
+      color: #c0caf5;
+      border: 1px solid #414868;
+      border-radius: 4px;
+      box-sizing: border-box;
+    }
+    .controls { display: flex; gap: 0.5rem; }
+    button {
+      flex: 1;
+      padding: 0.7rem;
+      font-size: 1rem;
+      font-weight: bold;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      background: #7aa2f7;
+      color: #1a1b26;
+    }
+    button:disabled { background: #414868; color: #787c99; cursor: not-allowed; }
+    button.stop { background: #f7768e; }
+    #status { margin-top: 1rem; font-size: 0.85rem; color: #9ece6a; }
+  </style>
+</head>
+<body>
+
+  <h1>SF2 純正律 MIDI プレイヤー</h1>
+
+  <div class="card">
+    <label for="sf2Input">1. SoundFont (.sf2 / .sf3) を選択</label>
+    <input type="file" id="sf2Input" accept=".sf2,.sf3">
+
+    <label for="midiInput">2. MIDIファイル (.mid) を選択</label>
+    <input type="file" id="midiInput" accept=".mid,.midi">
+
+    <label for="keySelect">3. 純正律の基準キー（主音）</label>
+    <select id="keySelect">
+      <option value="equal">平均律 (12-TET / 比較用)</option>
+      <option value="0" selected>C (ハ長調 / ハ短調)</option>
+      <option value="1">C# / Db</option>
+      <option value="2">D</option>
+      <option value="3">D# / Eb</option>
+      <option value="4">E</option>
+      <option value="5">F</option>
+      <option value="6">F# / Gb</option>
+      <option value="7">G</option>
+      <option value="8">G# / Ab</option>
+      <option value="9">A</option>
+      <option value="10">A# / Bb</option>
+      <option value="11">B</option>
+    </select>
+
+    <div class="controls">
+      <button id="playBtn" disabled>再生</button>
+      <button id="stopBtn" class="stop" disabled>停止</button>
+    </div>
+    <div id="status">SF2とMIDIファイルを選択してください。</div>
+  </div>
+
+  <script type="module">
+    import { WorkletSynthesizer, Sequencer } from "https://jsdelivr.net";
+
+    const sf2Input = document.getElementById("sf2Input");
+    const midiInput = document.getElementById("midiInput");
+    const keySelect = document.getElementById("keySelect");
+    const playBtn = document.getElementById("playBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const statusEl = document.getElementById("status");
+
+    let audioCtx = null;
+    let synth = null;
+    let seq = null;
+    let sf2Buffer = null;
+    let midiBuffer = null;
+
+    // 5限界純正律の周波数比（主音からの半音ステップ 0〜11）
+    const JUST_RATIOS = [
+      1 / 1,    // 0: 完全1度
+      16 / 15,  // 1: 短2度
+      9 / 8,    // 2: 長2度 (大全音)
+      6 / 5,    // 3: 短3度
+      5 / 4,    // 4: 長3度
+      4 / 3,    // 5: 完全4度
+      45 / 32,  // 6: 増4度
+      3 / 2,    // 7: 完全5度
+      8 / 5,    // 8: 短6度
+      5 / 3,    // 9: 長6度
+      9 / 5,    // 10: 短7度
+      15 / 8    // 11: 長7度
+    ];
+
+    // クロスオリジン制約を回避してAudioWorkletを読み込むヘルパー
+    async function loadWorkletFromCDN(ctx, url) {
+      const res = await fetch(url);
+      const code = await res.text();
+      const blob = new Blob([code], { type: "application/javascript" });
+      const blobUrl = URL.createObjectURL(blob);
+      await ctx.audioWorklet.addModule(blobUrl);
+    }
+
+    // 周波数(Hz)をMIDI Tuning Standard (MTS)の3バイトデータに変換
+    function freqToMtsBytes(freq) {
+      if (freq <= 0) return [0x7F, 0x7F, 0x7F];
+      const midiFloat = 69 + 12 * Math.log2(freq / 440);
+      const semitone = Math.max(0, Math.min(127, Math.floor(midiFloat)));
+      const fraction = midiFloat - semitone;
+      const units = Math.round(fraction * 16384);
+      const msb = (units >> 7) & 0x7F;
+      const lsb = units & 0x7F;
+      return [semitone, msb, lsb];
+    }
+
+    // 指定キーの純正律MTS SysExを生成してシンセに適用
+    function applyTuning(keyValue) {
+      if (!synth) return;
+
+      const tuningChanges = [];
+      for (let note = 0; note < 128; note++) {
+        let freq;
+        if (keyValue === "equal") {
+          // 12平均律
+          freq = 440 * Math.pow(2, (note - 69) / 12);
+        } else {
+          const rootPitchClass = parseInt(keyValue, 10);
+          // 主音(オクターブ4付近)の基準周波数を12平均律の主音に合わせる
+          const rootMidi = 60 + rootPitchClass;
+          const rootFreq = 440 * Math.pow(2, (rootMidi - 69) / 12);
+
+          // 主音からの半音差とオクターブ差を計算
+          const diff = note - rootMidi;
+          const octave = Math.floor(diff / 12);
+          const degree = ((diff % 12) + 12) % 12;
+
+          freq = rootFreq * JUST_RATIOS[degree] * Math.pow(2, octave);
+        }
+
+        const [xx, yy, zz] = freqToMtsBytes(freq);
+        tuningChanges.push(note, xx, yy, zz);
+      }
+
+      // Universal Real-Time SysEx: Single Note Tuning Change (プログラム0番に書き込み)
+      // F0 7F 7F 08 02 00 7F [kk xx yy zz ...] F7
+      const sysexData = [
+        0x7F, 0x7F, 0x08, 0x02, 0x00, 0x7F,
+        ...tuningChanges,
+        0xF7
+      ];
+
+      synth.systemExclusive(new Uint8Array(sysexData));
+
+      // 全チャンネル(ドラムch9除く)にチューニングプログラム0番を割り当て (RPN 00 03)
+      for (let ch = 0; ch < 16; ch++) {
+        if (ch === 9) continue;
+        synth.controllerChange(ch, 101, 0); // RPN MSB
+        synth.controllerChange(ch, 100, 3); // RPN LSB (Tuning Program Select)
+        synth.controllerChange(ch, 6, 0);   // Data Entry MSB (Program 0)
+      }
+    }
+
+    async function initSynth() {
+      if (synth) return;
+      statusEl.textContent = "シンセサイザーを初期化中...";
+      audioCtx = new AudioContext();
+      await loadWorkletFromCDN(
+        audioCtx,
+        "https://jsdelivr.net"
+      );
+      synth = new WorkletSynthesizer(audioCtx);
+      synth.connect(audioCtx.destination);
+      await synth.isReady;
+    }
+
+    function checkReady() {
+      if (sf2Buffer && midiBuffer) {
+        playBtn.disabled = false;
+        statusEl.textContent = "準備完了。「再生」を押してください。";
+      }
+    }
+
+    sf2Input.addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      sf2Buffer = await file.arrayBuffer();
+      checkReady();
+    });
+
+    midiInput.addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      midiBuffer = await file.arrayBuffer();
+      checkReady();
+    });
+
+    // 再生中のリアルタイムなキー切り替えにも対応
+    keySelect.addEventListener("change", () => {
+      applyTuning(keySelect.value);
+    });
+
+    playBtn.addEventListener("click", async () => {
+      try {
+        playBtn.disabled = true;
+        await initSynth();
+        if (audioCtx.state === "suspended") {
+          await audioCtx.resume();
+        }
+
+        statusEl.textContent = "SoundFontとMIDIを読み込み中...";
+        await synth.soundBankManager.addSoundBank(sf2Buffer.slice(0), "main");
+
+        if (!seq) {
+          seq = new Sequencer(synth);
+        }
+        seq.loadNewSongList([{ binary: midiBuffer.slice(0) }]);
+
+        // 純正律を適用してから再生
+        applyTuning(keySelect.value);
+        seq.play();
+
+        stopBtn.disabled = false;
+        statusEl.textContent = `再生中 (チューニング: ${keySelect.options[keySelect.selectedIndex].text})`;
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = "エラーが発生しました: " + err.message;
+        playBtn.disabled = false;
+      }
+    });
+
+    stopBtn.addEventListener("click", () => {
+      if (seq) {
+        seq.pause();
+        seq.currentTime = 0;
+      }
+      playBtn.disabled = false;
+      stopBtn.disabled = true;
+      statusEl.textContent = "停止しました。";
+    });
+  </script>
+</body>
+</html>
