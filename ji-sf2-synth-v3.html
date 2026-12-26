@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>純正律・古典音律 SF2 MIDIシンセサイザー</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      background-color: #1e1e24;
+      color: #f0f0f5;
+      max-width: 640px;
+      margin: 2rem auto;
+      padding: 1.5rem;
+      border-radius: 8px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+    }
+    h1 {
+      font-size: 1.4rem;
+      margin-bottom: 1rem;
+      color: #61dafb;
+    }
+    .control-group {
+      margin-bottom: 1rem;
+      padding: 1rem;
+      background: #2b2b36;
+      border-radius: 6px;
+    }
+    label {
+      display: block;
+      margin-bottom: 0.4rem;
+      font-weight: bold;
+      font-size: 0.9rem;
+    }
+    select, input[type="file"], button {
+      width: 100%;
+      padding: 0.6rem;
+      border-radius: 4px;
+      border: 1px solid #444;
+      background: #18181f;
+      color: #fff;
+      font-size: 1rem;
+      box-sizing: border-box;
+    }
+    button {
+      background: #28a745;
+      border: none;
+      font-weight: bold;
+      cursor: pointer;
+      margin-top: 0.5rem;
+    }
+    button:hover {
+      background: #218838;
+    }
+    .row {
+      display: flex;
+      gap: 1rem;
+    }
+    .row > div {
+      flex: 1;
+    }
+    #centsInfo {
+      margin-top: 0.8rem;
+      font-family: monospace;
+      font-size: 0.8rem;
+      color: #a8dadc;
+      background: #18181f;
+      padding: 0.6rem;
+      border-radius: 4px;
+      line-height: 1.5;
+    }
+    #status {
+      margin-top: 1rem;
+      padding: 0.8rem;
+      background: #121217;
+      border-left: 4px solid #61dafb;
+      font-size: 0.85rem;
+      white-space: pre-wrap;
+      max-height: 160px;
+      overflow-y: auto;
+    }
+    .keyboard {
+      display: flex;
+      margin-top: 1rem;
+      height: 110px;
+      user-select: none;
+    }
+    .key {
+      flex: 1;
+      background: #fff;
+      color: #000;
+      border: 1px solid #ccc;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding-bottom: 8px;
+      cursor: pointer;
+      font-size: 0.8rem;
+      font-weight: bold;
+    }
+    .key:active, .key.active {
+      background: #61dafb;
+    }
+    .key.black {
+      background: #222;
+      color: #fff;
+      height: 60%;
+      margin: 0 -13px;
+      z-index: 2;
+      border: 1px solid #000;
+    }
+    .key.black:active, .key.black.active {
+      background: #218838;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>純正律・古典音律 SF2 MIDIシンセサイザー</h1>
+
+  <div class="control-group">
+    <label for="sf2File">1. SoundFont (.sf2 / .sf3) を選択</label>
+    <input type="file" id="sf2File" accept=".sf2,.sf3">
+  </div>
+
+  <div class="control-group">
+    <label for="midiInput">2. MIDI入力デバイスを選択</label>
+    <select id="midiInput">
+      <option value="">-- 起動後に自動検出します --</option>
+    </select>
+    <button type="button" id="refreshMidiBtn">MIDIデバイスを再スキャン</button>
+  </div>
+
+  <div class="control-group">
+    <div class="row">
+      <div>
+        <label for="temperament">3. 音律 (Temperament)</label>
+        <select id="temperament">
+          <option value="ji5" selected>純正律 (5-Limit Just Intonation)</option>
+          <option value="pythagorean">ピタゴラス音律 (Pythagorean)</option>
+          <option value="meantone">中全音律 (1/4 Comma Meantone)</option>
+          <option value="equal">平均律 (12-TET Equal)</option>
+        </select>
+      </div>
+      <div>
+        <label for="rootKey">4. 基準キー（主音）</label>
+        <select id="rootKey">
+          <option value="0">C (ハ長調)</option>
+          <option value="1">C# / Db</option>
+          <option value="2">D (ニ長調)</option>
+          <option value="3">D# / Eb</option>
+          <option value="4">E (ホ長調)</option>
+          <option value="5">F (ヘ長調)</option>
+          <option value="6">F# / Gb</option>
+          <option value="7">G (ト長調)</option>
+          <option value="8">G# / Ab</option>
+          <option value="9">A (イ長調)</option>
+          <option value="10">A# / Bb</option>
+          <option value="11">B (ロ長調)</option>
+        </select>
+      </div>
+    </div>
+    <div id="centsInfo"></div>
+  </div>
+
+  <div class="control-group">
+    <label for="presetSelect">5. 音色 (プログラム) 選択</label>
+    <select id="presetSelect" disabled>
+      <option value="0">SF2を読み込むと表示されます</option>
+    </select>
+  </div>
+
+  <!-- テスト用簡易鍵盤 -->
+  <div class="keyboard" id="virtualKeyboard"></div>
+
+  <div id="status">ステータス: 初期化中...</div>
+
+  <script type="module">
+    const statusEl = document.getElementById('status');
+    const sf2Input = document.getElementById('sf2File');
+    const midiSelect = document.getElementById('midiInput');
+    const refreshMidiBtn = document.getElementById('refreshMidiBtn');
+    const temperamentSelect = document.getElementById('temperament');
+    const rootKeySelect = document.getElementById('rootKey');
+    const presetSelect = document.getElementById('presetSelect');
+    const centsInfoEl = document.getElementById('centsInfo');
+
+    function logStatus(msg) {
+      statusEl.textContent = `ステータス: ${msg}`;
+    }
+
+    // SpessaSynthライブラリを複数のCDNフォールバック付きで安全に読み込み
+    let SpessaLib = null;
+    async function loadSpessaLibrary() {
+      if (SpessaLib) return SpessaLib;
+      const urls = [
+        'https://cdn.jsdelivr.net/npm/spessasynth_lib/+esm',
+        'https://esm.sh/spessasynth_lib@4.0.0',
+        'https://esm.sh/spessasynth_lib'
+      ];
+      let lastErr = null;
+      for (const url of urls) {
+        try {
+          SpessaLib = await import(url);
+          if (SpessaLib && (SpessaLib.WorkletSynthesizer || SpessaLib.Synthetizer)) {
+            return SpessaLib;
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw new Error('シンセライブラリの読み込みに失敗しました: ' + (lastErr ? lastErr.message : '不明なエラー'));
+    }
+
+    let audioCtx = null;
+    let synth = null;
+    let midiAccess = null;
+    let currentInput = null;
+    let isSynthReady = false;
+
+    // 各音律の平均律からの偏差（セント単位: 主音からの半音距離 0〜11）
+    const TEMPERAMENTS = {
+      ji5: [
+        1 / 1, 16 / 15, 9 / 8, 6 / 5, 5 / 4, 4 / 3,
+        45 / 32, 3 / 2, 8 / 5, 5 / 3, 9 / 5, 15 / 8
+      ].map((r, i) => 1200 * Math.log2(r) - i * 100),
+
+      pythagorean: [
+        1 / 1, 256 / 243, 9 / 8, 32 / 27, 81 / 64, 4 / 3,
+        729 / 512, 3 / 2, 128 / 81, 27 / 16, 16 / 9, 243 / 128
+      ].map((r, i) => 1200 * Math.log2(r) - i * 100),
+
+      meantone: (() => {
+        const comma = 1200 * Math.log2(81 / 80);
+        const fifth = 1200 * Math.log2(3 / 2) - comma / 4;
+        const fifthOrder = [0, 7, 2, -3, 4, -1, 6, 1, 8, 3, -2, 5];
+        return fifthOrder.map((k, semitone) => {
+          let cents = (k * fifth) % 1200;
+          if (cents < 0) cents += 1200;
+          if (semitone === 0) cents = 0;
+          return cents - semitone * 100;
+        });
+      })(),
+
+      equal: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    };
+
+    const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+    function updateCentsDisplay() {
+      const tempKey = temperamentSelect.value;
+      const root = parseInt(rootKeySelect.value, 10);
+      const offsets = TEMPERAMENTS[tempKey];
+
+      const parts = [];
+      for (let i = 0; i < 12; i++) {
+        const noteIdx = (root + i) % 12;
+        const val = offsets[i];
+        const sign = val > 0.05 ? '+' : '';
+        parts.push(`${NOTE_NAMES[noteIdx].padEnd(2, ' ')}:${sign}${val.toFixed(1)}c`);
+      }
+      centsInfoEl.textContent =
+        `主音 ${NOTE_NAMES[root]} 基準の偏差 (cent):
+` +
+        parts.slice(0, 6).join(' | ') + '
+' +
+        parts.slice(6, 12).join(' | ');
+    }
+
+    // AudioWorkletをBlob経由で確実にロード（フォールバックURL対応）
+    async function loadWorkletFromCDN(ctx) {
+      const workletUrls = [
+        'https://cdn.jsdelivr.net/npm/spessasynth_lib/dist/spessasynth_processor.min.js',
+        'https://unpkg.com/spessasynth_lib/dist/spessasynth_processor.min.js'
+      ];
+      let lastErr = null;
+      for (const url of workletUrls) {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) continue;
+          const code = await res.text();
+          const blob = new Blob([code], { type: 'application/javascript' });
+          const blobUrl = URL.createObjectURL(blob);
+          await ctx.audioWorklet.addModule(blobUrl);
+          URL.revokeObjectURL(blobUrl);
+          return;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw new Error('AudioWorkletの読み込みに失敗しました: ' + (lastErr ? lastErr.message : ''));
+    }
+
+    // プリセット一覧の取得（API差異を吸収）
+    function populatePresets() {
+      presetSelect.innerHTML = '';
+      let list = [];
+      if (synth && Array.isArray(synth.presetList) && synth.presetList.length > 0) {
+        list = synth.presetList;
+      }
+
+      if (list.length > 0) {
+        list.forEach((p) => {
+          const opt = document.createElement('option');
+          const prog = p.program !== undefined ? p.program : 0;
+          const bank = p.bank !== undefined ? p.bank : 0;
+          opt.value = `${bank}:${prog}`;
+          opt.textContent = `[B${bank}] ${prog}: ${p.presetName || p.name || 'Preset ' + prog}`;
+          presetSelect.appendChild(opt);
+        });
+      } else {
+        for (let i = 0; i < 128; i++) {
+          const opt = document.createElement('option');
+          opt.value = `0:${i}`;
+          opt.textContent = `Program ${i}`;
+          presetSelect.appendChild(opt);
+        }
+      }
+      presetSelect.disabled = false;
+    }
+
+    // 1. SF2ファイルの読み込みとシンセ初期化
+    sf2Input.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      try {
+        logStatus('1/4 ライブラリを読み込み中...');
+        const lib = await loadSpessaLibrary();
+
+        logStatus('2/4 AudioContext と AudioWorklet を初期化中...');
+        if (!audioCtx) {
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+          if (lib.WorkletSynthesizer) {
+            await loadWorkletFromCDN(audioCtx);
+          }
+        }
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume();
+        }
+
+        logStatus(`3/4 SoundFont (${file.name}) を解析中...`);
+        const arrayBuffer = await file.arrayBuffer();
+
+        if (!synth) {
+          if (lib.WorkletSynthesizer) {
+            synth = new lib.WorkletSynthesizer(audioCtx);
+            synth.connect(audioCtx.destination);
+          } else if (lib.Synthetizer) {
+            synth = new lib.Synthetizer(audioCtx.destination, arrayBuffer);
+          }
+        }
+
+        if (synth.soundBankManager) {
+          await synth.soundBankManager.addSoundBank(arrayBuffer, 'main');
+        }
+
+        // isReady が Promise の場合と boolean の場合の両方に対応（タイムアウト保険付き）
+        if (synth.isReady && typeof synth.isReady.then === 'function') {
+          await Promise.race([
+            synth.isReady,
+            new Promise((resolve) => setTimeout(resolve, 3000))
+          ]);
+        }
+
+        isSynthReady = true;
+        populatePresets();
+        applyTuning();
+
+        logStatus(`4/4 準備完了！音色数: ${presetSelect.options.length} / 鍵盤またはMIDIで演奏できます。`);
+      } catch (err) {
+        console.error(err);
+        logStatus('エラー: ' + err.message + '
+※ローカルで直接HTMLを開いている場合、HTTPサーバー経由で開くと改善することがあります。');
+      }
+    });
+
+    // 音色変更
+    presetSelect.addEventListener('change', (e) => {
+      if (!synth || !isSynthReady) return;
+      const [bankStr, progStr] = e.target.value.split(':');
+      const bank = parseInt(bankStr, 10) || 0;
+      const program = parseInt(progStr, 10) || 0;
+      for (let ch = 0; ch < 16; ch++) {
+        if (ch !== 9) {
+          synth.controllerChange(ch, 0, bank);
+          synth.programChange(ch, program);
+        }
+      }
+    });
+
+    // 2. Web MIDI API の初期化（SF2読み込み前でも実行可能）
+    async function initMIDI() {
+      if (!navigator.requestMIDIAccess) {
+        midiSelect.innerHTML = '<option value="">Web MIDI非対応ブラウザ（仮想鍵盤は利用可）</option>';
+        return;
+      }
+
+      try {
+        // sysex: true が拒否される環境向けにフォールバック
+        try {
+          midiAccess = await navigator.requestMIDIAccess({ sysex: true });
+        } catch {
+          midiAccess = await navigator.requestMIDIAccess({ sysex: false });
+        }
+        updateMIDIInputs();
+        midiAccess.onstatechange = updateMIDIInputs;
+      } catch (err) {
+        midiSelect.innerHTML = '<option value="">MIDIアクセスが許可されませんでした</option>';
+      }
+    }
+
+    function updateMIDIInputs() {
+      if (!midiAccess) return;
+      const prevId = midiSelect.value;
+      midiSelect.innerHTML = '<option value="">-- MIDIデバイスを選択 --</option>';
+      const inputs = Array.from(midiAccess.inputs.values());
+      inputs.forEach(input => {
+        const opt = document.createElement('option');
+        opt.value = input.id;
+        opt.textContent = input.name;
+        midiSelect.appendChild(opt);
+      });
+
+      if (inputs.length > 0) {
+        const target = inputs.find(i => i.id === prevId) || inputs[0];
+        midiSelect.value = target.id;
+        connectMIDIInput(target);
+      } else {
+        midiSelect.innerHTML = '<option value="">MIDIデバイス未検出（仮想鍵盤は利用可）</option>';
+      }
+    }
+
+    refreshMidiBtn.addEventListener('click', initMIDI);
+
+    midiSelect.addEventListener('change', (e) => {
+      if (!midiAccess) return;
+      const selectedId = e.target.value;
+      if (currentInput) {
+        currentInput.onmidimessage = null;
+      }
+      const input = midiAccess.inputs.get(selectedId);
+      if (input) {
+        connectMIDIInput(input);
+        logStatus(`MIDI接続切替: ${input.name}`);
+      }
+    });
+
+    function connectMIDIInput(input) {
+      currentInput = input;
+      currentInput.onmidimessage = handleMIDIMessage;
+    }
+
+    // 3. 選択された音律を適用
+    function applyTuning() {
+      updateCentsDisplay();
+      if (!synth || !isSynthReady) return;
+
+      const tempKey = temperamentSelect.value;
+      const root = parseInt(rootKeySelect.value, 10);
+      const offsets = TEMPERAMENTS[tempKey];
+
+      // (A) MTS Scale/Octave Tuning 1-Byte Format (全16チャンネル一括)
+      const octaveBytes = new Array(12).fill(0x40);
+      for (let noteClass = 0; noteClass < 12; noteClass++) {
+        const interval = (noteClass - root + 12) % 12;
+        const centOffset = offsets[interval];
+        const val = Math.max(0, Math.min(127, Math.round(64 + centOffset)));
+        octaveBytes[noteClass] = val;
+      }
+      const octaveSysEx = new Uint8Array([
+        0xF0, 0x7F, 0x7F, 0x08, 0x08,
+        0x03, 0x7F, 0x7F,
+        ...octaveBytes,
+        0xF7
+      ]);
+      if (typeof synth.systemExclusive === 'function') {
+        synth.systemExclusive(octaveSysEx);
+      }
+
+      // (B) MTS Single Note Tuning Change (08 02)
+      const singleNoteSysEx = [0xF0, 0x7F, 0x7F, 0x08, 0x02, 0x00, 128];
+      for (let note = 0; note < 128; note++) {
+        const interval = (note - root + 120) % 12;
+        const centOffset = offsets[interval];
+        let targetNote = note;
+        let cents = centOffset;
+        if (cents < 0) {
+          targetNote -= 1;
+          cents += 100;
+        }
+        targetNote = Math.max(0, Math.min(127, targetNote));
+        const fraction = Math.round((cents / 100) * 16384);
+        const msb = (fraction >> 7) & 0x7F;
+        const lsb = fraction & 0x7F;
+        singleNoteSysEx.push(note, targetNote, msb, lsb);
+      }
+      singleNoteSysEx.push(0xF7);
+      if (typeof synth.systemExclusive === 'function') {
+        synth.systemExclusive(new Uint8Array(singleNoteSysEx));
+      }
+
+      // RPN Tuning Program 0 / Bank 0 を選択
+      for (let ch = 0; ch < 16; ch++) {
+        if (ch === 9) continue;
+        synth.controllerChange(ch, 101, 0);
+        synth.controllerChange(ch, 100, 3);
+        synth.controllerChange(ch, 6, 0);
+        synth.controllerChange(ch, 100, 4);
+        synth.controllerChange(ch, 6, 0);
+      }
+    }
+
+    temperamentSelect.addEventListener('change', () => {
+      applyTuning();
+      const tName = temperamentSelect.options[temperamentSelect.selectedIndex].text;
+      const kName = rootKeySelect.options[rootKeySelect.selectedIndex].text;
+      logStatus(`音律を「${tName}」、主音を「${kName}」に変更しました。`);
+    });
+
+    rootKeySelect.addEventListener('change', () => {
+      applyTuning();
+      const tName = temperamentSelect.options[temperamentSelect.selectedIndex].text;
+      const kName = rootKeySelect.options[rootKeySelect.selectedIndex].text;
+      logStatus(`音律を「${tName}」、主音を「${kName}」に変更しました。`);
+    });
+
+    // MIDIメッセージ受信処理
+    function handleMIDIMessage(event) {
+      if (!synth || !isSynthReady) return;
+      const [status, data1, data2] = event.data;
+      const command = status & 0xF0;
+      const channel = status & 0x0F;
+
+      if (command === 0x90 && data2 > 0) {
+        synth.noteOn(channel, data1, data2);
+      } else if (command === 0x80 || (command === 0x90 && data2 === 0)) {
+        synth.noteOff(channel, data1);
+      } else if (command === 0xB0) {
+        synth.controllerChange(channel, data1, data2);
+      } else if (command === 0xE0) {
+        const bend = (data2 << 7) | data1;
+        synth.pitchWheel(channel, bend);
+      }
+    }
+
+    // 4. 画面上のテスト用仮想鍵盤の生成（C4〜C5）
+    const kb = document.getElementById('virtualKeyboard');
+    const notes = [
+      { n: 60, name: 'C', black: false },
+      { n: 61, name: 'C#', black: true },
+      { n: 62, name: 'D', black: false },
+      { n: 63, name: 'D#', black: true },
+      { n: 64, name: 'E', black: false },
+      { n: 65, name: 'F', black: false },
+      { n: 66, name: 'F#', black: true },
+      { n: 67, name: 'G', black: false },
+      { n: 68, name: 'G#', black: true },
+      { n: 69, name: 'A', black: false },
+      { n: 70, name: 'A#', black: true },
+      { n: 71, name: 'B', black: false },
+      { n: 72, name: 'C5', black: false }
+    ];
+
+    notes.forEach(item => {
+      const div = document.createElement('div');
+      div.className = 'key' + (item.black ? ' black' : '');
+      div.textContent = item.name;
+
+      const play = () => {
+        if (!synth || !isSynthReady) return logStatus('先にSF2ファイルを読み込んでください。');
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+        synth.noteOn(0, item.n, 100);
+        div.classList.add('active');
+      };
+      const stop = () => {
+        if (!synth || !isSynthReady) return;
+        synth.noteOff(0, item.n);
+        div.classList.remove('active');
+      };
+
+      div.addEventListener('mousedown', play);
+      div.addEventListener('mouseup', stop);
+      div.addEventListener('mouseleave', stop);
+      div.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        play();
+      });
+      div.addEventListener('touchend', (e) => {
+        e.preventDefault();
+        stop();
+      });
+
+      kb.appendChild(div);
+    });
+
+    // 起動時に偏差表示とMIDI検出を実行
+    updateCentsDisplay();
+    initMIDI();
+    logStatus('SF2ファイルを選択してください。');
+  </script>
+</body>
+</html>
